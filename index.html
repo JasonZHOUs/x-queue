@@ -1,0 +1,410 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>X Post Queue</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap">
+<style>
+/* Layout: one narrow column of post cards, thumb-first: actions sit under each post. */
+:root {
+  --bg: #f3f4f2;
+  --card: #ffffff;
+  --fg: #1b2027;
+  --muted: #5d6672;
+  --line: #dcdfe2;
+  --accent: #1f6f78;
+  --accent-fg: #ffffff;
+  --done: #3c7a46;
+  --warn: #9a5b12;
+  --serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161b; --card: #1b2128; --fg: #e8ebee; --muted: #9aa4af; --line: #2c343d;
+    --accent: #5fb3bb; --accent-fg: #0d1a1c; --done: #7cc48a; --warn: #e2a65a; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161b; --card: #1b2128; --fg: #e8ebee; --muted: #9aa4af; --line: #2c343d;
+  --accent: #5fb3bb; --accent-fg: #0d1a1c; --done: #7cc48a; --warn: #e2a65a; color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px; }
+.wrap {
+  max-width: 620px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 20px 48px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+header h1 { font-family: var(--serif); font-weight: 600; font-size: 26px; margin: 0; text-wrap: balance; }
+header p { margin: 6px 0 0; color: var(--muted); line-height: 1.5; }
+.progress { font-size: 13px; color: var(--muted); letter-spacing: 0.02em; }
+.post {
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.post.is-done { opacity: 0.55; }
+.meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.week { font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 8px 0 -4px; }
+.kind { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); font-weight: 600; }
+.title { font-weight: 600; font-size: 16px; margin: 2px 0 0; }
+.part { display: flex; flex-direction: column; gap: 10px; border-top: 1px dashed var(--line); padding-top: 12px; }
+.part:first-of-type { border-top: 0; padding-top: 0; }
+.text { font-family: var(--serif); font-size: 17px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: auto; }
+.count.over { color: var(--warn); font-weight: 600; }
+button, .btn {
+  font: 500 14px var(--sans); border-radius: 8px; padding: 10px 14px; cursor: pointer;
+  border: 1px solid var(--line); background: transparent; color: var(--fg); text-decoration: none;
+  display: inline-flex; align-items: center; min-height: 44px;
+}
+.btn-primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+button:focus-visible, .btn:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.done-toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+.done-toggle input { width: 20px; height: 20px; accent-color: var(--done); }
+details { font-size: 13px; color: var(--muted); line-height: 1.5; }
+summary { cursor: pointer; }
+.note { font-size: 13px; color: var(--warn); line-height: 1.5; margin: 0; }
+.tabs { display: flex; gap: 8px; }
+.tabs button { flex: 1; justify-content: center; }
+.tabs button[aria-selected="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: 14px;
+}
+@media (prefers-reduced-motion: no-preference) { .post { transition: opacity 0.2s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>X Post Queue</h1>
+    <p id="intro"></p>
+  </header>
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-zh" data-lang="zh">中文 · 简中区</button>
+    <button type="button" role="tab" id="tab-en" data-lang="en">English</button>
+  </div>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+    <div class="progress" id="progress"></div>
+    <button type="button" id="sync-btn" style="min-height:32px;padding:4px 10px;font-size:12px">同步设置</button>
+  </div>
+  <main id="list" style="display:flex;flex-direction:column;gap:16px"></main>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+const ZH = [
+  {"id":"w51-zh-1","week":"12 月 16 日起","kind":"公开记录","title":"同一条视频，在两个平台完全是两回事","parts":["同一条视频同时发在抖音和视频号，结果经常完全相反：\n\n讲\"高铁为什么没安全带\"，视频号 3074 播放、完播 45.3%，抖音 2815 播放。\n\n讲\"麻辣烫加盟费 6900 元\"，抖音跑了 3390 播放，视频号只有 540。\n\n内容没变，只是坐着看的人不同。"],"source":"review 2026-12-14（W13、X5 抖音与视频号数据）。"},
+  {"id":"w51-zh-2","week":"12 月 16 日起","kind":"公开记录","title":"试了图文，还是改回了视频","parts":["之前在小红书试着发了一波图文：满 2 天的 6 篇，播放都在 7 到 94 之间，中位只有 40 左右。\n\n12 月 10 号决定改回发视频。第一条讲地铁不锈钢座位，发出去不到一天就到了 146 播放、30 个赞。\n\n折腾一圈，数据替我做了决定。"],"source":"review 2026-12-10 & 2026-12-14（小红书图文 V13–W13 vs W15 视频）。"},
+  {"id":"w51-zh-3","week":"12 月 16 日起","kind":"万物","title":"高铁时速 350，为什么没有安全带？","parts":["汽车不用安全带，事故死亡率是用了的 37.7 倍。可时速 350 公里的高铁，反而没有安全带。\n\n不是省钱，而是座椅本身就是安全带：后排人撞上来，椅背会溃缩变形。\n\n真出事时，绑在座位上反而可能耽误逃生。"],"source":"EXP-W13 锁定脚本。"},
+  {"id":"w51-zh-4","week":"12 月 16 日起","kind":"万物","title":"地铁座位为什么是不锈钢的？","parts":["首尔地铁 2003 年大邱纵火案后，试装过不锈钢座椅，1200 度高温才烧得起来。\n\n可乘客嫌又硬又凉，网上投票 63% 反对全换，2007 年后的新车又换回了阻燃布。后来闹臭虫，又改成了塑料。\n\n公共设计很少有完美解，大多是在安全和体感之间来回拉扯。"],"source":"EXP-W15 锁定脚本；最后一句是解读。"},
+  {"id":"w51-zh-5","week":"12 月 16 日起","kind":"商业拆解","title":"加盟费只要 6900 元，总部靠什么赚钱？","parts":["在乡镇加盟一家杨国福麻辣烫，加盟费只要 6900 元。\n\n招股书显示它有 5783 家店，直营只有 3 家。加盟费只占总收入的 3.3%，90.9% 来自卖给加盟店的原料和设备。\n\n2019 年它新开 986 家店，同年关了 1068 家。品牌赚的，往往是供应链的钱。"],"source":"EXP-X5 锁定脚本（2021 年前 9 个月收入构成）。"},
+  {"id":"w51-zh-6","week":"12 月 16 日起","kind":"老物件，引讨论","title":"一年印了 8.6 亿册的小人书","parts":["1982 年，全国出了 8.6 亿册小人书，几乎人手一本，放学在书摊 1 分钱就能租一本。\n\n90 年代起大多数出版社彻底不出了，现在它成了收藏品：原价几角的《小谢》卖了 2500 元，一套全新《三国演义》拍出 20 万元。\n\n你小时候在书摊租过小人书吗？"],"source":"EXP-V17 锁定脚本。"},
+  {"id":"w48-zh-1","week":"11 月 28 日起","kind":"公开记录","title":"人留得住，平台却推得少了","parts":["我做了一个四集小系列\"三转一响\"：缝纫机、自行车、手表、收音机。\n\n观众很喜欢，缝纫机那期 2 秒跳出率 22.7%，是开号以来最低。\n\n可抖音第一天的播放一期比一期少：1849、1479、1304、563。\n\n同一个系列做多了，人留得住，平台却不再推了。"],"source":"review 2026-11-22（V3–V6 抖音 d1，V5 d3 跳出）。"},
+  {"id":"w48-zh-2","week":"11 月 28 日起","kind":"公开记录","title":"31 秒的视频","parts":["这周试了一条只有 31 秒的视频，讲一斤糖炒栗子摊主赚多少，只发在抖音。\n\n结果 936 播放，比同期好几条 50 秒左右的都高。\n\n才一条，还不能下结论。要不要多做短的，还得再试几条。"],"source":"log.csv X2 抖音 936；同期 X1 375、V8 216（V7 1136、V9 1403 更高，所以写\"好几条\"）。"},
+  {"id":"w48-zh-3","week":"11 月 28 日起","kind":"老物件，引讨论","title":"小灵通","parts":["有一种\"手机\"，最火的时候九千多万人在用，可它连手机都不算。\n\n它叫小灵通，1998 年前后从浙江余杭起步，用的是座机的号码。\n\n你用过小灵通吗？"],"source":"EXP-V10 锁定脚本第 1–3 段。"},
+  {"id":"w48-zh-4","week":"11 月 28 日起","kind":"老物件","title":"四千多个人，才轮到一架相机","parts":["1979 年，全国一年只生产了 23.8 万架照相机。算下来，四千多个人才轮得到一架新相机。\n\n一卷胶卷只能拍 36 张，每按一下快门，都得想好。"],"source":"EXP-V9 锁定脚本第 1–2、4 段。"},
+  {"id":"w48-zh-5","week":"11 月 28 日起","kind":"商业拆解","title":"量贩零食店卖 100 块，品牌赚多少","parts":["量贩零食店里，每卖出 100 块零食，品牌自己只赚两块五左右。\n\n零食很忙和赵一鸣零食，其实是同一家公司，叫鸣鸣很忙。\n\n便宜不是因为利润高，是因为利润薄、卖得多。"],"source":"EXP-X1 锁定脚本第 1、3 段；最后一句是解读。"},
+  {"id":"w48-zh-6","week":"11 月 28 日起","kind":"商业拆解","title":"栗子一炒就缩水","parts":["一斤糖炒栗子卖二十多块，摊主赚多少？\n\n栗子一炒就缩水，50 公斤生栗子只能炒出 35 公斤。一斤熟栗子，光生栗子成本就要 12 块左右。"],"source":"EXP-X2 锁定脚本第 1–4 段。"},
+  {"id":"w47-zh-1","week":"11 月 22 日起","kind":"公开记录","title":"一个月，我把系列重新排了","parts":["做 AI 短视频一个月，我按数据把内容重新排了一遍：\n\n讲老物件的系列，BP 机那期视频号 4440 播放、13 条评论、15 个新关注，是最近涨粉最多的一期。\n\n所以现在每 4 期里，2 期老物件，1 期生活冷知识，1 期商业拆解。\n\n我原本最想做的商业拆解，排到了最后。"],"source":"log.csv V4 视频号；DECISIONS 系列配比（2026-11-16）。"},
+  {"id":"w47-zh-2","week":"11 月 22 日起","kind":"公开记录","title":"我自己定的规则被数据打脸了","parts":["之前我总结过：第一句带数字，2 秒跳出率就低。\n\n上周一期讲宽带\"100 兆只下 12 兆\"，开头就是数字加百分比，抖音 2 秒跳出 48.3%，最近最差。\n\n数字要让人一听就有画面，屏幕上的参数不算。"],"source":"review 2026-11-17（W7 抖音 d1）；之前的结论见 W46 zh-3。"},
+  {"id":"w47-zh-3","week":"11 月 22 日起","kind":"老物件，引讨论","title":"你还记得\"有事呼我\"吗","parts":["2000 年，全国有将近 4900 万户 BP 机用户。\n\n\"有事呼我\"，是那时候最时髦的一句话。屏幕上跳出一串号码，你得赶紧找公用电话回过去。\n\n你的第一台 BP 机，是什么牌子？"],"source":"EXP-V4 锁定脚本第 1–4 段。"},
+  {"id":"w47-zh-4","week":"11 月 22 日起","kind":"老物件","title":"一年 4122 万辆自行车","parts":["1988 年，全国一年生产了 4122 万辆自行车，平均每天出厂 11 万辆。\n\n三转一响里，它排第一个。上班、买菜、接孩子，全靠它。买的时候常常要凭票，骑回家还要上牌照。"],"source":"EXP-V6 锁定脚本第 1–4 段。"},
+  {"id":"w47-zh-5","week":"11 月 22 日起","kind":"万物","title":"高速为什么限速 120","parts":["从 120 踩到 150，速度只快了四分之一，撞车的能量却多了一半还多。\n\n120 也是高速公路最高的设计速度：弯道多大、坡多陡、前面能看多远，都按它来算。"],"source":"EXP-W9 锁定脚本第 1、4–5 段。"},
+  {"id":"w47-zh-6","week":"11 月 22 日起","kind":"商业拆解","title":"老铺黄金一家店卖 5 个亿","parts":["老铺黄金只有 45 家店，去年平均一家店卖了 5 个亿。\n\n普通金店按克卖，金价多少你就付多少，再加点工费。老铺不按克，一件一个价。\n\n卖金子，卖成了奢侈品。"],"source":"EXP-T1 锁定脚本第 1–4 段。"},
+  {"id":"w47-zh-7","week":"11 月 22 日起","kind":"商业拆解","title":"山姆只卖 4000 种东西","parts":["一般超市有两万多种商品，山姆只有 4000 种左右。\n\n可一个山姆会员，平均一年要在里面花掉 1.3 万块。\n\n每样东西只挑一两款，帮你省掉的是挑选的时间。"],"source":"EXP-U1 锁定脚本第 1–4 段；最后一句是解读。"},
+  {"id":"w46c-zh-1","week":"11 月 14 日起","kind":"公开记录","title":"怀旧比知识更能让人说话","parts":["我做的视频，以前每期评论 0 到 2 条。\n\n上周一期讲座机的，抖音一下来了 29 条评论。\n\n没讲什么高深知识，只问了一句：你家座机上一次响是什么时候？\n\n原来知识让人点收藏，回忆才让人开口。"],"source":"review 2026-11-11（V2 抖音 d1.6：29 条评论）。"},
+  {"id":"w46c-zh-2","week":"11 月 14 日起","kind":"公开记录","title":"一条命令出片","parts":["这周把流水线又往前推了一步：配完音之后，一条命令跑完剩下的所有步骤。\n\n字幕对齐、配音检查、渲染、封面、发布文案检查，全自动。哪一步不对，它停下来告诉我是哪一步。\n\n我现在每天花在一期视频上的时间，主要是选题。"],"source":"produce.mjs（2026-11-10）、check-copy、narration check。"},
+  {"id":"w46c-zh-3","week":"11 月 14 日起","kind":"万物","title":"进度条为什么卡在 99%","parts":["进度条走到 99% 就不动了，你是不是也遇到过？\n\n很多进度条量的不是时间，是步数：装了几个文件、传了多少数据。可每一步快慢不一样，最后还要检查、写入、收尾。\n\n所以前面飞快，最后只能停在 99% 等它做完。"],"source":"EXP-W6 锁定脚本第 1–6 段。"},
+  {"id":"w46c-zh-4","week":"11 月 14 日起","kind":"万物","title":"电量最后 20% 掉得飞快","parts":["电量剩 20%，以为还能撑一会儿，它却掉得飞快。\n\n屏幕上的百分比，其实是手机估出来的。锂电池的电压中间一大段都很平，很难估准，往往快没电时才明显往下掉。"],"source":"EXP-W5 锁定脚本第 1–5 段。"},
+  {"id":"w46c-zh-5","week":"11 月 14 日起","kind":"商业拆解","title":"萨莉亚在海外更赚钱","parts":["萨莉亚在日本有 1070 家店，海外不到 700 家。可上个财年，海外赚的钱比日本还多六成。\n\n在日本，每卖 100 块只剩 3 块经营利润；在海外，能剩差不多 10 块。海外的店大多在中国内地。"],"source":"EXP-S1 锁定脚本第 1–2、4–6 段。"},
+  {"id":"w46c-zh-6","week":"11 月 14 日起","kind":"老物件，引讨论","title":"你用过公用电话吗","parts":["2007 年，全国有将近 3000 万部公用电话。\n\n插一张电话卡，看着时间，讲完赶紧挂。\n\n你最后一次用公用电话，是打给谁？"],"source":"EXP-V3 锁定脚本第 1、6 段。"},
+  {"id":"w46b-zh-1","week":"11 月 10 日起","kind":"公开记录","title":"爆款没法复制","parts":["上周红绿灯那条在视频号爆了，19300 播放。\n\n我以为找到了公式，接着做了同类型的两期：电梯那期 3 天 2420，排队那期第一天 426。\n\n爆款能学到方向，但复制不了。下一条该怎么做，还得接着试。"],"source":"log.csv，W2 / W3 / W4 视频号。"},
+  {"id":"w46b-zh-2","week":"11 月 10 日起","kind":"公开记录","title":"让 AI 检查 AI","parts":["有一期视频，AI 配音念错了好几处，我没听就发出去了。\n\n后来加了一道检查：配完音，再让 AI 把录音听一遍，和脚本逐字对照。不对就自动重录一次，第二次还不对再叫我。\n\n自动化的关键，是让它自己发现错误。"],"source":"V1 配音问题（AI_HANDOFF）；narration check 规则（2026-11-06）。"},
+  {"id":"w46b-zh-3","week":"11 月 10 日起","kind":"万物","title":"隔壁那队真的更快","parts":["超市三条队，你排的那条，只有三分之一的机会最快。剩下三分之二的时候，总有一条比你快。\n\n麻省理工研究排队的拉森教授给过办法：别分好几条队，排一条长队，通往好几个窗口，哪个空了叫下一个。"],"source":"EXP-W4 锁定脚本第 1–2、5–7 段。"},
+  {"id":"w46b-zh-4","week":"11 月 10 日起","kind":"老物件","title":"座机还响吗","parts":["2007 年，全国座机超过 3.7 亿户。到去年底只剩 1.6 亿户，平均每天少一万七千多户。\n\n以前电话铃一响，全家抢着接。\n\n你家的座机还在吗？上一次响是什么时候？"],"source":"EXP-V2 锁定脚本第 1–3、7 段。"},
+  {"id":"w46b-zh-5","week":"11 月 10 日起","kind":"老物件，引讨论","title":"一个号码，全家人用","parts":["现在每 100 个人，只摊到 11 部座机，手机用户已经有 18 亿多。\n\n以前一个号码全家人一起用，现在每个人都有自己的号码。\n\n方便了很多，但我有点想念那种\"喂，你找谁\"的感觉。你呢？"],"source":"EXP-V2 锁定脚本第 4–5、8 段。最后一句是你的感受，改成你自己的说法。"},
+  {"id":"w46-zh-1","week":"11 月 8 日起","kind":"公开记录","title":"第一次爆了","parts":["第一次有视频爆了。\n\n一条 50 秒的视频，讲\"为什么你遇到的红绿灯总是红的\"。视频号 3 天 19318 播放，涨了 154 个关注，107 次转发。\n\n视频号粉丝一周从 67 涨到 244。"],"source":"review 2026-11-08（W2 视频号 d3；粉丝 11-02 → 11-07）。"},
+  {"id":"w46-zh-2","week":"11 月 8 日起","kind":"公开记录","title":"最费力的内容，涨粉最少","parts":["一个反直觉的结果：\n\n我花最多力气做的商业拆解，视频号四期一共涨了 4 个关注。\n\n讲生活里\"为什么\"的新系列，三期涨了 129 个，完播率 36.9%，商业那几期只有 26.6%。\n\n观众不在乎你做得多辛苦。"],"source":"review 2026-11-08 第 2 节（W1–W3 vs N1–Q1）。"},
+  {"id":"w46-zh-3","week":"11 月 8 日起","kind":"公开记录","title":"开头放一个数字","parts":["复盘了 6 期抖音数据：\n\n第一句带具体数字的 5 期，2 秒跳出率全都低于 35%。\n\n唯一没有数字的那期，37.89%。\n\n现在我写脚本的第一条规则：第一句话里必须有一个数字。"],"source":"review 2026-11-08 第 2 节（W3、P1、W2、Q1、V1 vs W1）。"},
+  {"id":"w46-zh-4","week":"11 月 8 日起","kind":"万物","title":"电梯总往反方向走","parts":["你住得越低，等来的电梯越可能是往下走的。\n\n物理学家伽莫夫 1958 年就写过：他在低层上班，六次里大约五次，先来的电梯往下走。\n\n原因很简单：一部电梯来回跑，你住得低，它大部分时间都在你上面。"],"source":"EXP-W3 锁定脚本第 1–7 段。"},
+  {"id":"w46-zh-5","week":"11 月 8 日起","kind":"老物件","title":"每寄一封信，就有 300 个快递","parts":["去年全国只寄出 6.8 亿封信，2002 年还是 106 亿。\n\n同一年，快递寄了将近 2000 亿件。每寄出一封信，就有差不多 300 个快递。\n\n你上一次寄信，是什么时候？"],"source":"EXP-V1 锁定脚本第 1、3、6–7 段。"},
+  {"id":"w46-zh-6","week":"11 月 8 日起","kind":"商业拆解","title":"越卖越便宜，越赚越多","parts":["你在肯德基点的每一单，平均比去年便宜了 3%。\n\n可它这个季度的经营利润，反而涨了 14%。\n\n秘密是小单：一杯咖啡、一份轻食。单子小了，来的人多了，百胜中国的同店单量已经连涨 14 个季度。"],"source":"EXP-R1 锁定脚本第 1–6 段。"},
+  {"id":"w45-zh-1","week":"11 月 4 日起","kind":"公开记录","title":"新系列的收藏率是老系列的两倍","parts":["开了个新系列「万物」，讲生活里的为什么。\n\n第一期「冬天地球离太阳更近，为什么反而冷」，小红书 582 播放，31 个收藏。\n\n之前最火的蜜雪冰城那期，520 播放只有 12 个收藏。新系列的收藏率是它的两倍多。\n\n小红书的人，会收藏\"有用的冷知识\"。"],"source":"log.csv，W1 小红书 582 / 31，G1 小红书 520 / 12（5.3% vs 2.3%）。"},
+  {"id":"w45-zh-2","week":"11 月 4 日起","kind":"公开记录","title":"同一条视频，两个平台反着来","parts":["同一条视频，平台不同，结果能反过来：\n\n泡泡玛特那期：小红书 1330，抖音 268。\n蜜雪冰城那期：抖音 10389，小红书 520。\n\n我的猜测：盲盒是小红书用户自己会买的东西，加盟赚不赚钱是抖音用户关心的事。选题要先想清楚发给谁看。"],"source":"log.csv，M1 与 G1 两个平台的最新播放。\"我的猜测\"标明是判断。"},
+  {"id":"w45-zh-3","week":"11 月 4 日起","kind":"公开记录","title":"我否掉的两个选题","parts":["这周我给选题定了 4 个字：新、趣、爆、争。\n\n否掉的两个：\"全国为什么只用一个时区\"，不够有意思；\"南方冬天为什么比北方难熬\"，网上早做烂了。\n\n最后选的是\"为什么你遇到的红绿灯，总是红的\"。每个人都等过，每个人都有话说。"],"source":"DECISIONS 2026-11-03 选题规则；W2 选题记录。"},
+  {"id":"w45-zh-4","week":"11 月 4 日起","kind":"万物","title":"万物：红灯真的比绿灯多","parts":["你总遇到红灯，可能真不是运气差。\n\n四个方向轮流放行的路口，假设每个方向绿灯 30 秒，一轮 120 秒，轮到你的只有 30 秒，剩下 90 秒都在等。\n\n深圳交警说得很直白：红灯比绿灯长，是客观事实。"],"source":"EXP-W2 锁定脚本第 1–6 段（深圳交警）。"},
+  {"id":"w45-zh-5","week":"11 月 4 日起","kind":"商业拆解","title":"外卖大红包谁在买单","parts":["你抢过的外卖大红包，有人在买单。\n\n美团 2024 年还赚了 358 亿，2025 年净亏 234 亿。这一年光推广、广告和用户激励就花了 745 亿。\n\n第一批买单的，是平台和它的股东。"],"source":"EXP-N1 锁定脚本第 1–4、8 段。"},
+  {"id":"w45-zh-6","week":"11 月 4 日起","kind":"商业拆解，引讨论","title":"霸王茶姬没跟价格战，对还是错？","parts":["外卖大战里，奶茶被补到九块九、六块九，霸王茶姬没跟。\n\n代价：外卖订单少了三成多，同店销售连跌三个季度，去年净利润少了一半多。今年二季度跌幅收窄到 16%。\n\n换你是老板，跟不跟？"],"source":"EXP-P1 锁定脚本第 3–11 段。"},
+  {"id":"w45-zh-7","week":"11 月 4 日起","kind":"商业拆解，引讨论","title":"隐藏款的概率","parts":["泡泡玛特一套盲盒：12 个常规款，外加 1 个隐藏款。隐藏款的概率是 144 分之 1。\n\n你花的 69 块里，粗算约 48 块是它的毛利。\n\n你抽到过隐藏款吗？抽了几盒？"],"source":"EXP-M1 锁定脚本第 1、4–6 段（「放学后的Merodi」系列，半年报毛利率 69.7%）。"},
+  { id: "zh-w44-1", kind: "公开记录 · 发完置顶", title: "自我介绍",
+    parts: ["自我介绍一下：我在做一个实验，一个人、不露脸、不用自己的声音，用 AI 做商业拆解短视频。\n\n10 月 21 日发了第一期，现在已经发了十几期，同步在抖音、小红书、视频号。\n\n这个号会公开记录：流程、成本、每期数据和踩过的坑。"],
+    source: "A2 发布于 2026-10-21；已发布到 N1。" },
+  { id: "zh-w44-2", kind: "公开记录", title: "最扎心的数据",
+    parts: ["做 AI 短视频第 12 天，最扎心的数据：\n\n抖音上，每一期都有 35% 到 58% 的人在前 2 秒就划走了。\n\n我之前把大部分时间花在打磨文案上。现在才明白：开头第一帧比整篇脚本都重要。"],
+    source: "analytics/log.csv：抖音 2 秒留存 42%–65%。" },
+  { id: "zh-w44-3", kind: "公开记录", title: "第一期 43，第七期 10145",
+    parts: ["第一期播放 43，第七期 10145。\n\n中间我改了很多：配音、字幕、画质、开头。但我觉得真正拉开差距的只有一个：选题。\n\n第七期讲的是“蜜雪冰城真正的客户不是你”。观众不缺知识，缺的是一个反常识的问题。"],
+    source: "analytics/log.csv：A2 抖音 43，G1 抖音 10,145。" },
+  { id: "zh-w44-4", kind: "公开记录", title: "一期视频的流水线",
+    parts: ["我做一期 50 秒视频的流程：\n\n1. AI 查资料，每个数字都要有出处\n2. 脚本锁定后不许改\n3. Gemini 配音，一期只调一次接口\n4. whisper.cpp 本地对齐字幕\n5. Remotion 渲染，插画由代码生成\n\n我只负责选题和最后审片。"],
+    source: "AI_HANDOFF 的 Pipeline 部分。" },
+  { id: "zh-w44-5", kind: "商业拆解", title: "先问钱是谁付的",
+    parts: ["蜜雪冰城 97.6% 的收入，来自卖原料和设备给自己的加盟店。\n\n卖奶茶给你的是加盟商，蜜雪做的是卖东西给加盟商的生意。\n\n看一家公司，先问一句：钱到底是谁付的？"],
+    source: "EXP-G1 fact-check 第 3–4 行（招股书收入构成）。" },
+  { id: "zh-w44-6", kind: "商业拆解", title: "买不来的五年",
+    parts: ["一瓶飞天茅台出厂价 1269 元，按年报的成本比例粗算，生产成本八十多块。\n\n这么赚钱，为什么没人能复制？因为从投料到包装出厂要五年。\n\n钱能买来厂房和工人，买不来已经过去的五年。"],
+    source: "EXP-J1 fact-check 第 1、5、6、10–11 行。" },
+  { id: "zh-w44-7", kind: "公开记录 · 出海", title: "开始做英文版",
+    parts: ["这周开始做英文版：同一份核实过的资料，重写成英文脚本，AI 配音，准备发 YouTube Shorts。\n\n中文流水线改了不到一天，就能直接出英文视频了。\n\n之后会分享中文区和英文区的数据对比。"],
+    source: "EXP-J1-EN 已渲染、未上传。",
+    note: "英文版传上 YouTube 之后再发这条，或者保留“准备发”。" }
+];
+
+const EN = [
+  {"id":"w51-en-1","week":"From Dec 16","kind":"Build in public","title":"same video, different crowds","parts":["I post the exact same videos to Douyin and WeChat Channels. The results often flip:\n\n\"Why bullet trains have no seatbelts\": 3,074 views (45.3% completion) on WeChat, 2,815 on Douyin.\n\n\"A 6,900-yuan franchise\": 3,390 on Douyin, 540 on WeChat.\n\nSame video. Different crowd."],"source":"review 2026-12-14 (W13, X5)."},
+  {"id":"w51-en-2","week":"From Dec 16","kind":"Insight","title":"Why 350 km/h bullet trains have no seatbelts","parts":["In cars, skipping a seatbelt raises fatal crash risk 37.7x. Yet China's 350 km/h bullet trains have none.\n\nThe seatback itself deforms on impact, and European rail safety researchers note being strapped in can slow evacuation.\n\nSafety isn't always adding more straps."],"source":"EXP-W13 locked script."},
+  {"id":"w51-en-3","week":"From Dec 16","kind":"Insight","title":"A 6,900-yuan franchise fee","parts":["Yangguofu Malatang charges 6,900 yuan to franchise in small towns. Out of 5,783 stores, only 3 were company-owned.\n\nFranchise fees were 3.3% of revenue; 90.9% came from selling supplies and equipment.\n\nIn 2019, it opened 986 stores and closed 1,068."],"source":"EXP-X5 locked script (first 9 months of 2021 revenue mix)."},
+  {"id":"w51-en-4","week":"From Dec 16","kind":"Insight","title":"860 million pocket books in one year","parts":["In 1982, China printed 860 million pocket picture books—almost one per person, rented at stalls for 1 fen.\n\nBy the 1990s most publishers stopped printing them. Today a mint Romance of the Three Kingdoms set auctioned for 200,000 yuan."],"source":"EXP-V17 locked script."},
+  {"id":"w48-en-1","week":"From Nov 28","kind":"Build in public","title":"when a series wears out","parts":["I made a 4-part series on the \"big four\" household items of 1980s China: sewing machine, bicycle, watch, radio.\n\nViewers loved it. One had my best retention ever.\n\nBut first-day views fell every episode: 1,849, 1,479, 1,304, 563. The audience stayed. The algorithm moved on."],"source":"review 2026-11-22 (V3–V6 Douyin day 1; V5 retention)."},
+  {"id":"w48-en-2","week":"From Nov 28","kind":"Insight","title":"The phone that wasn't a phone","parts":["At its peak, more than 90 million people in China used a \"mobile phone\" that technically wasn't one.\n\nIt was called Xiaolingtong, launched around 1998 in Yuhang, Zhejiang, and it ran on landline numbers."],"source":"EXP-V10 script lines 1–3."},
+  {"id":"w48-en-3","week":"From Nov 28","kind":"Insight","title":"2.5 yuan out of every 100","parts":["China's discount snack chains are everywhere. For every 100 yuan of snacks sold, the brand keeps only about 2.5.\n\nTwo of the biggest chains, Lingshi Henmang and Zhao Yiming, belong to the same company.\n\nCheap works when margins are thin and volume is huge."],"source":"EXP-X1 script lines 1, 3."},
+  {"id":"w48-en-4","week":"From Nov 28","kind":"Insight","title":"One camera for 4,000 people","parts":["In 1979, China made just 238,000 cameras in a whole year: roughly one new camera for every 4,000 people.\n\nA roll of film held 36 shots. You thought hard before pressing the shutter."],"source":"EXP-V9 script lines 1–2, 4."},
+  {"id":"w47-en-1","week":"From Nov 22","kind":"Build in public","title":"the data rearranged my plan","parts":["One month into making AI explainer videos, the data rearranged my plan.\n\nMy nostalgia series (old everyday objects) brings in the most followers: one on pagers got 4,440 views and 15 follows.\n\nBusiness breakdowns, the thing I most wanted to make, now come last in the rotation."],"source":"log.csv V4 WeChat Channels; series mix decision 2026-11-16."},
+  {"id":"w47-en-2","week":"From Nov 22","kind":"Build in public","title":"My own rule failed","parts":["I'd noticed that opening with a number kept viewers past the first 2 seconds.\n\nThen a video opening with broadband speeds and a percentage lost 48.3% of viewers in 2 seconds, my worst in weeks.\n\nA number only hooks people if they can picture it."],"source":"review 2026-11-17 (W7 Douyin, day 1)."},
+  {"id":"w47-en-3","week":"From Nov 22","kind":"Insight","title":"Why highways stop at 120","parts":["Going from 120 to 150 km/h makes you only 25% faster, but a crash carries more than 50% more energy.\n\nAnd 120 is what the road was designed for: curve radius, slope and sight distance are all calculated from it."],"source":"EXP-W9 script lines 1, 4–5."},
+  {"id":"w47-en-4","week":"From Nov 22","kind":"Insight","title":"When China ran on pagers","parts":["In 2000, China had almost 49 million pager users.\n\nA string of digits would pop up on the screen, and you'd hurry to a street payphone to call back.\n\nDid you ever own one?"],"source":"EXP-V4 script lines 1–4."},
+  {"id":"w47-en-5","week":"From Nov 22","kind":"Insight","title":"Gold sold like luxury","parts":["Laopu Gold has only 45 stores. Last year each one averaged about 500 million yuan in sales.\n\nMost gold shops price by weight: today's gold price plus a fee. Laopu sets one price per piece.\n\nSame metal, luxury pricing."],"source":"EXP-T1 script lines 1–4."},
+  {"id":"w46c-en-1","week":"From Nov 14","kind":"Insight","title":"Why progress bars stall at 99%","parts":["Why does the progress bar always freeze at 99%?\n\nMany bars don't measure time. They count steps: files installed, data copied. But steps aren't equal, and the last ones (checking, writing, cleaning up) are hard to predict.\n\nSo it races ahead, then waits at 99%."],"source":"EXP-W6 script lines 1–6."},
+  {"id":"w46c-en-2","week":"From Nov 14","kind":"Insight","title":"Why the last 20% of battery vanishes","parts":["Your phone's battery percentage is an estimate.\n\nA lithium battery's voltage stays almost flat through the middle of a charge, so it's hard to read. It only drops clearly near the end, which is why the last 20% seems to vanish."],"source":"EXP-W5 script lines 2–5."},
+  {"id":"w46c-en-3","week":"From Nov 14","kind":"Insight","title":"Saizeriya makes more money outside Japan","parts":["Saizeriya has 1,070 restaurants in Japan and fewer than 700 abroad, mostly in mainland China.\n\nLast fiscal year, the overseas side earned about 60% more than Japan. Out of every 100 in sales, Japan keeps about 3 as operating profit. Overseas keeps about 10."],"source":"EXP-S1 script lines 1–2, 4–6."},
+  {"id":"w46c-en-4","week":"From Nov 14","kind":"Build in public","title":"nostalgia gets comments","parts":["My videos usually get 0 to 2 comments.\n\nLast week's one about home landlines got 29 on Douyin. It ended with one question: when did your home phone last ring?\n\nFacts get saved. Memories get people talking."],"source":"review 2026-11-11 (V2 Douyin, day 1.6)."},
+  {"id":"w46b-en-1","week":"From Nov 10","kind":"Insight","title":"The other line really is faster","parts":["At a supermarket with three lines, yours has only a 1-in-3 chance of being the fastest. Two times out of three, some other line beats you.\n\nMIT queueing researcher Richard Larson's fix: one long line feeding all the counters. Whoever is free calls the next person."],"source":"EXP-W4 script lines 1–2, 5–7."},
+  {"id":"w46b-en-2","week":"From Nov 10","kind":"Insight","title":"China's disappearing landlines","parts":["In 2007, China had over 370 million landlines. By the end of last year: 160 million, about 17,000 fewer every day.\n\nMobile subscriptions are now over 1.8 billion.\n\nWhen did your home phone last ring?"],"source":"EXP-V2 script lines 1–3, 5."},
+  {"id":"w46b-en-3","week":"From Nov 10","kind":"Build in public","title":"AI checking AI","parts":["One of my AI-narrated videos went out with several misread words. I hadn't listened before posting.\n\nNow every voiceover gets transcribed and compared with the script, word by word. If it fails, it re-records once. If it fails again, it asks me."],"source":"V1 narration errors; narration check rule (2026-11-06)."},
+  {"id":"w46b-en-4","week":"From Nov 10","kind":"Build in public","title":"virality doesn't copy","parts":["Last week a 50-second video of mine hit 19,300 views. So I made two more in the same style.\n\nResults: 2,420 and 426.\n\nA hit tells you which direction to go. It doesn't give you a formula."],"source":"log.csv, W2 / W3 (3 days) / W4 (1 day) on WeChat Channels."},
+  {"id":"w46-en-1","week":"From Nov 8","kind":"Build in public","title":"My first viral video","parts":["My first viral video: 50 seconds on why traffic lights always seem to be red.\n\n19,318 views in 3 days on WeChat Channels and 154 new followers.\n\nMy business deep-dives take far more work. Four of them brought in 4 followers in total."],"source":"review 2026-11-08 (W2 d3; business N1–Q1 follows)."},
+  {"id":"w46-en-2","week":"From Nov 8","kind":"Insight","title":"Why the elevator always goes the wrong way","parts":["If you live on a low floor, the first elevator to arrive is usually going down.\n\nPhysicist George Gamow noticed this in 1958: working near the bottom of a building, about 5 times in 6 the first car was heading down.\n\nThe car spends most of its time above you."],"source":"EXP-W3 script lines 1–7."},
+  {"id":"w46-en-3","week":"From Nov 8","kind":"Insight","title":"300 parcels for every letter","parts":["China mailed 680 million letters last year. In 2002 it was 10.6 billion.\n\nOver the same year, it shipped almost 200 billion parcels: about 300 for every letter.\n\nWe didn't stop sending things. We stopped sending words."],"source":"EXP-V1 script lines 1, 3, 6–8."},
+  {"id":"w46-en-4","week":"From Nov 8","kind":"Insight","title":"Cheaper orders, bigger profit","parts":["KFC China's average order is 3% cheaper than a year ago. Its quarterly operating profit rose 14%.\n\nThe trick is small orders: a coffee, a light meal. Smaller tickets, more visits. Same-store transactions at Yum China have grown for 14 straight quarters."],"source":"EXP-R1 script lines 1–6."},
+  {"id":"w45-en-1","week":"From Nov 4","kind":"Insight","title":"Labubu cooled, the next one took over","parts":["Of the 69 yuan you pay for a Pop Mart blind box, roughly 48 is gross profit.\n\nIn H1 2026, Labubu's line (The Monsters) fell 7.5%. Meanwhile a newer character line grew 580.6%.\n\nPop Mart doesn't sell toys. It runs a pipeline of characters."],"source":"EXP-M1 script lines 1, 7–9 (H1 2026 results: The Monsters incl. Labubu 4.45B yuan, −7.5%; 星星人 2.65B, +580.6%)."},
+  {"id":"w45-en-2","week":"From Nov 4","kind":"Insight","title":"Who pays for China's delivery subsidies","parts":["China's food delivery war, in two numbers:\n\nMeituan earned 35.8B yuan in 2024. In 2025 it lost 23.4B, after spending 74.5B on marketing and user incentives.\n\nThose \"free\" coupons were paid for by the platforms and their shareholders."],"source":"EXP-N1 script lines 1–4, 8."},
+  {"id":"w45-en-3","week":"From Nov 4","kind":"Insight","title":"The tea chain that refused the price war","parts":["In China's delivery price war, milk tea dropped to 9.9 and 6.9 yuan. Chagee refused to follow.\n\nThe cost: delivery orders down 30%+, three quarters of falling same-store sales, 2025 net profit down by more than half.\n\nHolding your price isn't free. Would you have joined?"],"source":"EXP-P1 script lines 3–9."},
+  {"id":"w45-en-4","week":"From Nov 4","kind":"Insight","title":"Why the light is always red","parts":["Why is the traffic light always red when you arrive?\n\nAt a crossing where four directions take turns, with 30 seconds of green each, one cycle is 120 seconds. Wherever you stand, you wait 90 for every 30 of green.\n\nIt's not bad luck. It's division."],"source":"EXP-W2 script lines 1–5 (Shenzhen traffic police example)."},
+  {"id":"w45-en-5","week":"From Nov 4","kind":"Build in public","title":"Build in public: two weeks, 18 videos","parts":["Two weeks into making AI explainer videos in Chinese: 18 published.\n\nSurprise: my new science series gets saved at more than twice the rate of my business videos on Xiaohongshu.\n\nPeople save what feels useful. They watch what feels surprising."],"source":"log.csv (A2 published 10-21; 16 business + 2 万物 episodes; W1 vs G1 save rates)."},
+  { id: "w44-1", kind: "Insight", title: "Who actually pays",
+    parts: ["Before judging a business, I ask one question: who actually pays it?\n\nMixue is known for very cheap drinks. But 97.6% of its revenue comes from selling supplies and equipment to its own franchise stores.\n\nThe customer isn't the person holding the cup."],
+    source: "EXP-G1 fact-check, lines 3–4 (prospectus revenue split)." },
+  { id: "w44-2", kind: "Insight", title: "On a marketplace, the seller is the customer",
+    parts: ["Pinduoduo is famous for cheap stuff. But it doesn't own what it sells.\n\nIn Q2 2026 it earned 57.6B yuan from ads and 54.7B from transaction fees, both paid by merchants.\n\nOn a marketplace, the shopper is the audience. The seller is the customer."],
+    source: "EXP-K1 fact-check, lines 2–6 (Q2 2026 release, FY2025 20-F)." },
+  { id: "w44-3", kind: "Thread · 5 parts", title: "Why nobody can copy Moutai",
+    parts: [
+      "1/ A bottle of Moutai leaves the factory at 1,269 yuan. Making it costs a little over 80.\n\nMost products with margins like that get copied fast. This one hasn't. Here's why I think that is.",
+      "2/ The numbers first. In 2025, Moutai's liquor brought in 146.5B yuan. Production cost: about 9.5B.\n\nFor every 100 yuan sold, about 6.5 goes into making it.",
+      "3/ So why not just build a rival distillery?\n\nBecause the liquor takes about five years from grain to bottle. At the end of 2025 Moutai was sitting on 61.4B yuan of inventory.",
+      "4/ A competitor starting today can buy land, workers and equipment. It can't buy the five years that already passed.\n\nTime is the one input money can't speed up.",
+      "5/ It's not invincible: in 2025 its revenue and profit both fell, the first double decline since listing.\n\nBut the lesson stands. The strongest moats are made of things you can't buy, only wait for."
+    ],
+    source: "EXP-J1 fact-check, lines 1–6, 10–13 (2025 annual report, 新京报 2026-03-31, 中国非物质文化遗产网, 证券时报). The per-bottle cost is a rough estimate from the cost ratio." },
+  { id: "w44-4", kind: "Insight", title: "Cheap is not the strategy",
+    parts: ["Luckin's 9.9-yuan coffee looks like a price war. I think it's a scale play.\n\nIt now has 36,000+ stores and 112.7M paying customers a month. In Q2 2026 its operating margin was 13.4%.\n\nA low price only works if the machine behind it is huge."],
+    source: "EXP-I1 fact-check, lines 3, 5, 6, 9 (Q2 2026 release)." },
+  { id: "w44-5", kind: "Insight", title: "Your gift card is a loan",
+    parts: ["Every Starbucks gift card is a tiny interest-free loan to Starbucks.\n\nAt the end of last year, customers had over $2B sitting in prepaid balances and rewards. Starbucks pays no interest, and most of it can't be cashed out.\n\nBanks pay for deposits. Coffee doesn't."],
+    source: "EXP-F1 fact-check, lines 1, 7 (10-Q quarter ended 2025-12-28: $2,073.3M incl. loyalty; card terms). \"Loan\" is an analogy." },
+  { id: "w44-6", kind: "Insight", title: "The popular explanation is often half true",
+    parts: ["\"Casinos have no clocks so you lose track of time.\" Everyone knows this one.\n\nHalf true. Casino design has often cut out clocks and daylight. But research hasn't shown that missing clocks alone make people gamble longer.\n\nThe neat story is usually the least checked one."],
+    source: "EXP-A2 approved claims (a convention, not a universal rule; no causal evidence)." },
+  { id: "w44-7", kind: "Build in public", title: "What one week of data taught me",
+    parts: ["I've been publishing short business explainers made with AI, in Chinese, for about a week.\n\nThe most humbling number: on every single video, about 40% of viewers leave within the first 2 seconds.\n\nThe script matters less than I thought. The first frame matters more."],
+    source: "Your own analytics (analytics/log.csv).",
+    note: "This one is about you. Check it matches what you've seen and reword it your way before posting." }
+];
+
+const UI = {
+  zh: { olderWeek: "11 月 1 日起", intro: "最新一批在最上面，一天一条。点<b>在 X 中打开</b>会带着文字直接进入发帖，或者点<b>复制</b>自己粘贴。", open: "在 X 中打开", copy: "复制", posted: "已发", source: "依据", copied: "已复制", select: "已选中文字，点菜单里的复制", progress: (a, b) => `已发 ${a} / ${b}` },
+  en: { olderWeek: "Week of Oct 28", intro: "Newest batch first. One post a day. Tap <b>Open in X</b> to start a post with the text filled in, or <b>Copy</b> and paste it yourself. For the thread, post part 1, then reply to it with each next part.", open: "Open in X", copy: "Copy", posted: "Posted", source: "Source", copied: "Copied", select: "Text selected. Tap Copy in the menu.", progress: (a, b) => `${a} of ${b} posted` }
+};
+const LANG_KEY = "x-queue-lang";
+let lang = (() => { try { return localStorage.getItem(LANG_KEY) || "zh"; } catch { return "zh"; } })();
+/** X counts CJK characters (and full-width punctuation) as 2. */
+const xLength = (t) => [...t].reduce((n, c) => n + (/[\p{Script=Han}　-〿＀-￯‘-‟]/u.test(c) ? 2 : 1), 0);
+
+const KEY = "x-queue-done";
+const loadDone = () => { try { return new Set(JSON.parse(localStorage.getItem(KEY) || "[]")); } catch { return new Set(); } };
+const saveDone = (set) => { try { localStorage.setItem(KEY, JSON.stringify([...set])); } catch {} };
+let done = loadDone();
+
+const toastEl = document.getElementById("toast");
+let toastTimer;
+const toast = (msg) => {
+  toastEl.textContent = msg; toastEl.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { toastEl.hidden = true; }, 1600);
+};
+
+const copy = async (text, textEl) => {
+  try { await navigator.clipboard.writeText(text); toast(UI[lang].copied); }
+  catch {
+    const r = document.createRange(); r.selectNodeContents(textEl);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    toast(UI[lang].select);
+  }
+};
+
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+const render = () => {
+  const t = UI[lang];
+  const POSTS = lang === "zh" ? ZH : EN;
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.getElementById("intro").innerHTML = t.intro;
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.lang === lang)));
+  const list = document.getElementById("list");
+  list.replaceChildren();
+  let lastWeek = null;
+  POSTS.forEach((p) => {
+    const week = p.week ?? t.olderWeek;
+    if (week !== lastWeek) {
+      list.append(el("h2", "week", week));
+      lastWeek = week;
+    }
+    const card = el("article", "post" + (done.has(p.id) ? " is-done" : ""));
+    const meta = el("div", "meta");
+    const head = el("div");
+    head.append(el("div", "kind", p.kind), el("h2", "title", p.title));
+    meta.append(head);
+    card.append(meta);
+    if (p.note) card.append(el("p", "note", p.note));
+
+    p.parts.forEach((text, i) => {
+      const part = el("section", "part");
+      const t = el("p", "text", text);
+      const row = el("div", "row");
+      const open = el("a", "btn btn-primary", UI[lang].open);
+      open.href = "https://x.com/intent/post?text=" + encodeURIComponent(text);
+      open.target = "_blank"; open.rel = "noopener";
+      const cp = el("button", "", p.parts.length > 1 ? `${UI[lang].copy} ${i + 1}/${p.parts.length}` : UI[lang].copy);
+      cp.type = "button";
+      cp.addEventListener("click", () => copy(text, t));
+      const n = xLength(text);
+      const count = el("span", "count" + (n > 280 ? " over" : ""), `${n}/280`);
+      if (p.parts.length > 1 && i > 0) row.append(cp, count);
+      else row.append(open, cp, count);
+      part.append(t, row);
+      card.append(part);
+    });
+
+    const foot = el("div", "row");
+    const label = el("label", "done-toggle");
+    const box = el("input"); box.type = "checkbox"; box.id = "done-" + p.id; box.checked = done.has(p.id);
+    box.addEventListener("change", () => {
+      box.checked ? done.add(p.id) : done.delete(p.id);
+      saveDone(done);
+      render();
+      savePosted(p.id, box.checked);
+    });
+    label.append(box, document.createTextNode(t.posted));
+    foot.append(label);
+    card.append(foot);
+
+    const d = el("details");
+    d.append(el("summary", "", t.source), document.createTextNode(p.source));
+    card.append(d);
+    list.append(card);
+  });
+  const sync = lang === "zh"
+    ? {loading: "正在同步已发记录…", synced: "已跨设备同步", local: "仅存在本机（点右侧“同步设置”开启同步）", error: "同步失败，暂存本机"}
+    : {loading: "Syncing posted ticks…", synced: "Synced across devices", local: "Local only (tap Sync setup to enable)", error: "Sync failed, saved locally"};
+  document.getElementById("progress").textContent =
+    `${t.progress(POSTS.filter((p) => done.has(p.id)).length, POSTS.length)} · ${sync[syncState]}`;
+  document.getElementById("sync-btn").textContent = lang === "zh" ? "同步设置" : "Sync setup";
+};
+
+/* Posted ticks sync via a private GitHub Gist ("x-queue-posted.json") using a user-provided
+   gist-scoped token stored only in this browser's localStorage. */
+const GIST_ID = "de6d27b05b58eb7f066575b39da387fa";
+const GIST_FILE = "x-queue-posted.json";
+const TOKEN_KEY = "x-queue-gist-token";
+let syncState = "local";
+const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } };
+const gistHeaders = (tok) => ({
+  "Accept": "application/vnd.github+json",
+  "Authorization": `Bearer ${tok}`,
+  "Content-Type": "application/json"
+});
+
+const pushGist = async (set) => {
+  const tok = getToken();
+  if (!tok) return;
+  const posted = {};
+  for (const id of set) posted[id] = true;
+  const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
+    method: "PATCH",
+    headers: gistHeaders(tok),
+    body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify({ posted }) } } })
+  });
+  if (!res.ok) throw new Error("Gist PATCH " + res.status);
+};
+
+const syncFromGist = async () => {
+  const tok = getToken();
+  if (!tok) { syncState = "local"; render(); return; }
+  syncState = "loading"; render();
+  try {
+    const res = await fetch(`https://api.github.com/gists/${GIST_ID}?t=${Date.now()}`, {
+      headers: gistHeaders(tok)
+    });
+    if (!res.ok) throw new Error("Gist GET " + res.status);
+    const data = await res.json();
+    const raw = data.files?.[GIST_FILE]?.content || "{}";
+    const parsed = JSON.parse(raw);
+    const fromStore = new Set(Object.keys(parsed.posted || {}));
+    const hadLocalExtra = [...done].some((id) => !fromStore.has(id));
+    done = new Set([...fromStore, ...done]);
+    saveDone(done);
+    if (hadLocalExtra) await pushGist(done);
+    syncState = "synced";
+  } catch {
+    syncState = "error";
+  }
+  render();
+};
+
+const savePosted = async () => {
+  if (!getToken()) return;
+  try {
+    await pushGist(done);
+    syncState = "synced";
+  } catch {
+    syncState = "error";
+  }
+  render();
+};
+
+document.getElementById("sync-btn").addEventListener("click", () => {
+  const cur = getToken();
+  const msg = lang === "zh"
+    ? "请输入 GitHub Token（只需勾选 gist 权限）。留空并确定可清除本机 Token："
+    : "Enter GitHub Token (gist scope only). Leave blank to clear:";
+  const next = prompt(msg, cur);
+  if (next === null) return;
+  try {
+    if (next.trim()) localStorage.setItem(TOKEN_KEY, next.trim());
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {}
+  syncFromGist();
+});
+
+syncFromGist();
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  lang = b.dataset.lang;
+  try { localStorage.setItem(LANG_KEY, lang); } catch {}
+  render();
+  scrollTo(0, 0);
+}));
+render();
+</script>
