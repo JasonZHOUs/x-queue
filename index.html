@@ -317,8 +317,8 @@ const render = () => {
     list.append(card);
   });
   const sync = lang === "zh"
-    ? {loading: "正在同步已发记录…", synced: "已跨设备同步", local: "仅存在本机（点右侧“同步设置”开启同步）", error: "同步失败，暂存本机"}
-    : {loading: "Syncing posted ticks…", synced: "Synced across devices", local: "Local only (tap Sync setup to enable)", error: "Sync failed, saved locally"};
+    ? {loading: "正在同步已发记录…", synced: "已跨设备同步", local: "仅存在本机（点右侧“同步设置”开启同步）", error: `同步失败（${syncError || "请检查 Token 或网络"}），暂存本机`}
+    : {loading: "Syncing posted ticks…", synced: "Synced across devices", local: "Local only (tap Sync setup to enable)", error: `Sync failed (${syncError || "check token/network"}), saved locally`};
   document.getElementById("progress").textContent =
     `${t.progress(POSTS.filter((p) => done.has(p.id)).length, POSTS.length)} · ${sync[syncState]}`;
   document.getElementById("sync-btn").textContent = lang === "zh" ? "同步设置" : "Sync setup";
@@ -330,12 +330,13 @@ const GIST_ID = "de6d27b05b58eb7f066575b39da387fa";
 const GIST_FILE = "x-queue-posted.json";
 const TOKEN_KEY = "x-queue-gist-token";
 let syncState = "local";
+let syncError = "";
 const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; } };
-const gistHeaders = (tok) => ({
-  "Accept": "application/vnd.github+json",
-  "Authorization": `Bearer ${tok}`,
-  "Content-Type": "application/json"
-});
+const gistHeaders = (tok, withBody) => {
+  const h = { "Accept": "application/vnd.github+json", "Authorization": `Bearer ${tok}` };
+  if (withBody) h["Content-Type"] = "application/json";
+  return h;
+};
 
 const pushGist = async (set) => {
   const tok = getToken();
@@ -344,23 +345,23 @@ const pushGist = async (set) => {
   for (const id of set) posted[id] = true;
   const res = await fetch(`https://api.github.com/gists/${GIST_ID}`, {
     method: "PATCH",
-    headers: gistHeaders(tok),
+    headers: gistHeaders(tok, true),
     body: JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify({ posted }) } } })
   });
-  if (!res.ok) throw new Error("Gist PATCH " + res.status);
+  if (!res.ok) throw new Error("HTTP " + res.status);
 };
 
 const syncFromGist = async () => {
   const tok = getToken();
-  if (!tok) { syncState = "local"; render(); return; }
-  syncState = "loading"; render();
+  if (!tok) { syncState = "local"; syncError = ""; render(); return; }
+  syncState = "loading"; syncError = ""; render();
   try {
     const res = await fetch(`https://api.github.com/gists/${GIST_ID}?t=${Date.now()}`, {
-      headers: gistHeaders(tok)
+      headers: gistHeaders(tok, false)
     });
-    if (!res.ok) throw new Error("Gist GET " + res.status);
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
-    const raw = data.files?.[GIST_FILE]?.content || "{}";
+    const raw = (data.files?.[GIST_FILE]?.content || "{}").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw);
     const fromStore = new Set(Object.keys(parsed.posted || {}));
     const hadLocalExtra = [...done].some((id) => !fromStore.has(id));
@@ -368,8 +369,9 @@ const syncFromGist = async () => {
     saveDone(done);
     if (hadLocalExtra) await pushGist(done);
     syncState = "synced";
-  } catch {
+  } catch (e) {
     syncState = "error";
+    syncError = e?.message || "";
   }
   render();
 };
@@ -379,8 +381,10 @@ const savePosted = async () => {
   try {
     await pushGist(done);
     syncState = "synced";
-  } catch {
+    syncError = "";
+  } catch (e) {
     syncState = "error";
+    syncError = e?.message || "";
   }
   render();
 };
